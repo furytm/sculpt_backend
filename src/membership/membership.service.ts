@@ -1,5 +1,6 @@
 import prisma from "../config/prisma.js";
-import { MembershipType, Prisma } from "@prisma/client";
+import { MembershipType, PlanKind, Prisma } from "@prisma/client";
+import { assertMembershipPlan, assertNotMatPilatesSession } from "../class-purchase/mat-pilates.js";
 import {
   MembershipStatus,
   MembershipPurchaseType,
@@ -14,6 +15,7 @@ import { adminNotificationService } from "../admin/admin-notification.service.js
 import activityLog from "../activity-log/activity-log.service.js";
 import { describeError } from "../observability/errors.js";
 import { getRequestContext, setCorrelationIdIfUnset } from "../observability/request-context.js";
+import customerConfirmationService from "../notifications/customer-confirmation.service.js";
 
 import crypto from "crypto";
 
@@ -66,6 +68,8 @@ class MembershipService {
     return await prisma.membership.findMany({
       where: {
         isActive: true,
+        // Ordinary plans only: a standalone class (CLASS_PASS) is not a membership.
+        kind: PlanKind.MEMBERSHIP,
         ...(type && { type }),
       },
       orderBy: {
@@ -80,9 +84,11 @@ class MembershipService {
  
 
   async getMembershipById(id: string) {
-    return await prisma.membership.findUnique({
+    // Ordinary plans only (public plan page); a CLASS_PASS is not a membership.
+    return await prisma.membership.findFirst({
       where: {
         id,
+        kind: PlanKind.MEMBERSHIP,
       },
     });
   }
@@ -213,6 +219,8 @@ async initiateUpgrade(
   if (!targetMembership.isActive) {
     throw new Error("This membership is no longer available.");
   }
+
+  assertMembershipPlan(targetMembership);
 
   const now = new Date();
 
@@ -500,6 +508,8 @@ async initiateRenewal(
     );
   }
 
+  assertMembershipPlan(targetMembership);
+
   // A renewal stays in the renewed membership's category.
   if (
     memberMembershipId &&
@@ -745,10 +755,22 @@ async completeMembershipPurchase(
       metadata: { source },
     });
 
+    // The customer's confirmation email, once per purchase whichever path
+    // completes it (callback, webhook, retry, registration or login).
+    await customerConfirmationService.sendMembershipPurchaseConfirmationOnce(paymentReference);
+
     return result;
   } catch (error) {
     const paidFailed = error instanceof PaidFailedPurchaseError;
     const description = describeError(error);
+
+    // A member's selected first class can fail after the membership has
+    // been paid for and created: still confirm the membership (the email
+    // says the class could not be booked). Only a PAID purchase is
+    // eligible, so nothing is sent for a failed or unpaid one.
+    if (!paidFailed) {
+      await customerConfirmationService.sendMembershipPurchaseConfirmationOnce(paymentReference);
+    }
 
     activityLog.record({
       action: "membership.purchase_completion",
@@ -1894,6 +1916,7 @@ async initiateNewMembershipPurchase(data: {
   if (!membership) {
     throw new Error("Membership not found or is not active.");
   }
+  assertMembershipPlan(membership);
   let selectedSession = null;
 
 if (data.firstSessionId) {
@@ -1909,6 +1932,9 @@ if (data.firstSessionId) {
   if (!selectedSession) {
     throw new Error("Selected class session was not found.");
   }
+
+  // A membership's first class can't be Mat Pilates (paid per class).
+  assertNotMatPilatesSession(selectedSession.schedule);
 
   if (
     selectedSession.status !== "OPEN" ||
@@ -2034,6 +2060,8 @@ async initiateOfflineMembershipPurchase(data: {
     );
   }
 
+  assertMembershipPlan(membership);
+
   // 3. Validate Health & Safety declaration when a first session is selected
   if (
     data.firstSessionId &&
@@ -2060,6 +2088,9 @@ async initiateOfflineMembershipPurchase(data: {
     if (!firstSession) {
       throw new Error("Selected session not found.");
     }
+
+    // A membership's first class can't be Mat Pilates (paid per class).
+    assertNotMatPilatesSession(firstSession.schedule);
 
     // Ensure session is open
     if (firstSession.status !== SessionStatus.OPEN) {

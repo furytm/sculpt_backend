@@ -52,6 +52,8 @@ vi.mock("../../src/utils/mailer.js", () => ({
   sendAdminPaymentNotificationEmail: vi.fn(async () => undefined),
   sendEmailChangeCodeEmail: vi.fn(async () => undefined),
   sendEmailChangedNoticeEmail: vi.fn(async () => undefined),
+  sendMembershipConfirmationEmail: vi.fn(async () => undefined),
+  sendClassPurchaseConfirmationEmail: vi.fn(async () => undefined),
 }));
 
 vi.mock("../../src/google-calendar/google-calendar.service.js", () => ({

@@ -4,6 +4,7 @@ import {
   PaymentStatus,
 } from "@prisma/client";
 import { bookingPdfService } from "./booking-pdf.service.js";
+import { resolveBookingClass } from "./booking-class-history.js";
 
 
 
@@ -68,11 +69,13 @@ email: booking.email ?? "Not provided",
       bookingReference:
         booking.paymentReference,
 
+      // The class and instructor as booked, never a renamed schedule's.
       className:
-        session.schedule.className,
+        resolveBookingClass(booking).className ?? session.schedule.className,
 
       instructor:
-        session.schedule.tutorName,
+        // Unknown only for an old booking whose schedule changed class since.
+        resolveBookingClass(booking).instructorName ?? "—",
 
       sessionDate:
         session.sessionDate,

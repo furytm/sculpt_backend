@@ -8,6 +8,7 @@ import {
 } from "../utils/mailer.js";
 import { membershipActivationService } from "../membership-activation/membership-activation.service.js";
 import membershipService from "../membership/membership.service.js";
+import classPurchaseLinkingService from "../class-purchase/class-purchase-linking.service.js";
 import {
   RegisterDto,
   LoginDto,
@@ -74,7 +75,40 @@ async register(data: RegisterDto) {
   let paidBooking: any = null;
   let paidPurchase: any = null;
 
-  if (normalizedReference) {
+  // A Mat Pilates reference (the purchase's, or its booking's) from the
+  // payment confirmation page. Checked first; any other reference goes
+  // through the existing booking/membership checks below, unchanged.
+  const classPurchase = normalizedReference
+    ? await prisma.classPurchase.findFirst({
+        where: {
+          OR: [
+            { paymentReference: normalizedReference },
+            { booking: { is: { paymentReference: normalizedReference } } },
+          ],
+        },
+        select: { email: true, paymentStatus: true, userId: true },
+      })
+    : null;
+
+  if (classPurchase) {
+    if (classPurchase.email.trim().toLowerCase() !== normalizedEmail) {
+      throw new Error(
+        "The Mat Pilates purchase email does not match your registration email."
+      );
+    }
+
+    if (classPurchase.paymentStatus !== PaymentStatus.PAID) {
+      throw new Error("This Mat Pilates purchase has not been paid for.");
+    }
+
+    if (classPurchase.userId) {
+      throw new Error(
+        "This Mat Pilates purchase is already attached to an account. Please log in."
+      );
+    }
+  }
+
+  if (normalizedReference && !classPurchase) {
     paidBooking = await prisma.booking.findUnique({
       where: { paymentReference: normalizedReference },
     });
@@ -297,6 +331,11 @@ async register(data: RegisterDto) {
       normalizedReference
     );
   }
+
+  // The customer's paid guest Mat Pilates purchases made with this email
+  // (and their bookings) become theirs. Never fails the registration: a
+  // later login links anything left.
+  await classPurchaseLinkingService.linkQuietly(user.id, "registration");
 
   return {
     user: {
@@ -523,6 +562,9 @@ if (!normalizedReference) {
   }
 }
 
+  // The customer's paid guest Mat Pilates purchases made with this email
+  // (and their bookings) become theirs. Never blocks the login.
+  await classPurchaseLinkingService.linkQuietly(user.id, "login");
 
   // Generate JWT tokens
   const payload: JwtPayload = {
@@ -865,6 +907,9 @@ async googleCallback(code: string) {
     });
   }
 
+  // The customer's paid guest Mat Pilates purchases made with this email
+  // (and their bookings) become theirs. Never blocks the login.
+  await classPurchaseLinkingService.linkQuietly(user.id, "google_login");
 
   const jwtPayload: JwtPayload = {
     userId: user.id,

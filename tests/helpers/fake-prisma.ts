@@ -37,7 +37,9 @@ export type TableName =
   | "refreshToken"
   | "emailChangeRequest"
   | "passwordResetToken"
-  | "memberActivityLog";
+  | "memberActivityLog"
+  | "classPurchase"
+  | "emailVerificationToken";
 
 const TABLES: TableName[] = [
   "membership",
@@ -53,6 +55,8 @@ const TABLES: TableName[] = [
   "emailChangeRequest",
   "passwordResetToken",
   "memberActivityLog",
+  "classPurchase",
+  "emailVerificationToken",
 ];
 
 interface Relation {
@@ -103,6 +107,7 @@ const RELATIONS: Record<TableName, Record<string, Relation>> = {
     user: one("user", "userId"),
     healthSafetyForm: one("healthSafetyForm", "id", "bookingId"),
     membershipActivation: one("membershipActivation", "id", "bookingId"),
+    classPurchase: one("classPurchase", "id", "bookingId"),
   },
   classSession: {
     schedule: one("schedule", "scheduleId"),
@@ -126,9 +131,33 @@ const RELATIONS: Record<TableName, Record<string, Relation>> = {
     user: one("user", "userId"),
   },
   memberActivityLog: {},
+  classPurchase: {
+    membership: one("membership", "membershipId"),
+    user: one("user", "userId"),
+    session: one("classSession", "sessionId"),
+    booking: one("booking", "bookingId"),
+  },
+  emailVerificationToken: {
+    user: one("user", "userId"),
+  },
 };
 
 const DEFAULTS: Partial<Record<TableName, Row>> = {
+  membership: {
+    kind: "MEMBERSHIP",
+  },
+  classPurchase: {
+    userId: null,
+    bookingId: null,
+    currency: "NGN",
+    paymentMethod: "PAYMISH",
+    paymentStatus: "PENDING",
+    paidAt: null,
+    healthDeclarationAccepted: false,
+    healthDeclarationNotes: null,
+    bookingFailureReason: null,
+    customerEmailSentAt: null,
+  },
   memberMembership: {
     userId: null,
     membershipPurchaseId: null,
@@ -153,6 +182,7 @@ const DEFAULTS: Partial<Record<TableName, Row>> = {
     firstClassId: null,
     healthDeclarationAccepted: false,
     healthDeclarationNotes: null,
+    customerEmailSentAt: null,
   },
   booking: {
     userId: null,
@@ -186,6 +216,8 @@ const UNIQUE: Partial<Record<TableName, string[]>> = {
   emailChangeRequest: ["userId"],
   passwordResetToken: ["tokenHash"],
   memberActivityLog: ["dedupeKey"],
+  classPurchase: ["paymentReference", "bookingId"],
+  emailVerificationToken: ["tokenHash"],
 };
 
 const isPlainObject = (value: unknown): value is Row =>

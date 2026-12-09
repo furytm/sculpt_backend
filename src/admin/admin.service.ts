@@ -15,6 +15,8 @@ import {
 import { membershipActivationService } from "../membership-activation/membership-activation.service.js";
 import { googleCalendarService } from "../google-calendar/google-calendar.service.js";
 import bookingService from "../booking/booking.service.js";
+import { assertMembershipPlan } from "../class-purchase/mat-pilates.js";
+import { withClassHistory } from "../booking/booking-class-history.js";
 import { adminNotificationService } from "./admin-notification.service.js";
 
 console.log(
@@ -32,6 +34,43 @@ function hasSessionEnded(sessionDate: Date, endTime: string): boolean {
 
   return endDateTime.getTime() <= Date.now();
 }
+/**
+ * The only account fields admin responses include for a booking's or
+ * purchase's user. Never the password hash, tokens or other account data.
+ */
+const SAFE_USER_SELECT = {
+  id: true,
+  fullName: true,
+  email: true,
+  phone: true,
+  role: true,
+} as const;
+
+/** Plan fields shown with a payment. */
+const PAYMENT_MEMBERSHIP_SELECT = {
+  id: true,
+  name: true,
+  type: true,
+  price: true,
+  duration: true,
+  period: true,
+} as const;
+
+/** Class session fields shown with a payment. */
+const PAYMENT_SESSION_SELECT = {
+  id: true,
+  sessionDate: true,
+  status: true,
+  schedule: { select: { className: true, startTime: true, endTime: true, tutorName: true } },
+} as const;
+
+type PaymentSessionRow = {
+  id: string;
+  sessionDate: Date;
+  status: string;
+  schedule: { className: string; startTime: string; endTime: string; tutorName: string | null };
+};
+
 class AdminService {
   async getPendingOfflinePayments() {
     return prisma.booking.findMany({
@@ -51,7 +90,7 @@ class AdminService {
           },
         },
         healthSafetyForm: true,
-        user: true,
+        user: { select: SAFE_USER_SELECT },
       },
 
       orderBy: {
@@ -126,7 +165,7 @@ async getDashboard() {
       },
       include: {
         membership: true,
-        user: true,
+        user: { select: SAFE_USER_SELECT },
         memberMembership: true,
         healthSafetyForm: true,
         memberSchedules: {
@@ -214,7 +253,7 @@ async getDashboard() {
       offlinePayments,
     },
 
-    recentBookings,
+    recentBookings: recentBookings.map(withClassHistory),
 
     upcomingSchedule: upcomingSchedule.slice(0, 10),
   };
@@ -230,9 +269,21 @@ async getAllBookings() {
     include: {
       membership: true,
 
-      user: true,
+      user: { select: SAFE_USER_SELECT },
 
       memberMembership: true,
+
+      // Set when a standalone class purchase (Mat Pilates) paid for it.
+      classPurchase: {
+        select: {
+          id: true,
+          className: true,
+          paymentReference: true,
+          amount: true,
+          paymentStatus: true,
+          validUntil: true,
+        },
+      },
 
       healthSafetyForm: true,
 
@@ -252,7 +303,9 @@ async getAllBookings() {
     },
   });
 
-  return bookings;
+  // Each booking also carries className / instructorName / classNameSource:
+  // the class as booked, never a renamed schedule's.
+  return bookings.map(withClassHistory);
 }
 
 
@@ -344,7 +397,7 @@ async resendRegistrationEmail(email: string) {
 
         memberMembership: true,
 
-        user: true,
+        user: { select: SAFE_USER_SELECT },
 
         healthSafetyForm: true,
 
@@ -373,7 +426,7 @@ async resendRegistrationEmail(email: string) {
       throw new Error("Booking not found.");
     }
 
-    return booking;
+    return withClassHistory(booking);
   }
 /**
  * Cancel a booking as an admin.
@@ -458,7 +511,7 @@ async cancelBooking(bookingId: string) {
       include: {
         membership: true,
         memberMembership: true,
-        user: true,
+        user: { select: SAFE_USER_SELECT },
         session: {
           include: {
             schedule: true,
@@ -584,7 +637,7 @@ async confirmOfflinePayment(bookingId: string) {
     include: {
       membership: true,
       memberMembership: true,
-      user: true,
+      user: { select: SAFE_USER_SELECT },
       membershipActivation: true,
     },
   });
@@ -771,7 +824,7 @@ async getPaymentDetails(bookingId: string) {
     },
     include: {
       membership: true,
-      user: true,
+      user: { select: SAFE_USER_SELECT },
       memberMembership: true,
       membershipActivation: true,
       schedule: true,
@@ -1257,7 +1310,7 @@ async rejectOfflinePayment(
     },
     include: {
       membership: true,
-      user: true,
+      user: { select: SAFE_USER_SELECT },
     },
   });
 
@@ -1301,6 +1354,8 @@ async createOfflineMember(data: {
   if (!membership.isActive) {
     throw new Error("This membership is not active.");
   }
+
+  assertMembershipPlan(membership);
 
   
 if (membership.classLimit === null) {
@@ -2146,6 +2201,198 @@ async getAllMembershipPurchases() {
       createdAt: "desc",
     },
   });
+}
+
+/**
+ * Every payment transaction, for the admin Payments page:
+ *
+ * - MEMBERSHIP_PURCHASE: every membership purchase, whatever its payment
+ *   method (Paymish or offline), type (NEW, RENEWAL, UPGRADE) or status,
+ *   with the method and status exactly as stored.
+ * - CLASS_PURCHASE: every standalone class purchase (Mat Pilates), with
+ *   its class, session and the booking it confirmed (if any).
+ * - BOOKING_PAYMENT: every booking that carries its own charge.
+ *
+ * A booking that only used a membership credit is not a payment and is
+ * left out: it is linked to a membership and charged nothing (the
+ * member's own credit bookings and the first class of a purchase). Its
+ * paymentMethod (OFFLINE) is a legacy stand-in, so it is not used to
+ * decide. A paid class booking that a membership was later created for
+ * keeps its price and stays in. A booking confirmed by a class purchase
+ * is left out too: the purchase is the transaction, so it counts once.
+ *
+ * Newest first. A failed query throws (the controller returns 500); it
+ * never comes back as an empty list.
+ */
+async getAllPayments() {
+  const [purchases, classPurchases, bookings] = await Promise.all([
+    prisma.membershipPurchase.findMany({
+      select: {
+        id: true,
+        userId: true,
+        fullName: true,
+        email: true,
+        phone: true,
+        type: true,
+        amount: true,
+        paymentMethod: true,
+        paymentStatus: true,
+        paymentReference: true,
+        paymentRejectionReason: true,
+        firstClassId: true,
+        createdAt: true,
+        updatedAt: true,
+        user: { select: SAFE_USER_SELECT },
+        membership: { select: PAYMENT_MEMBERSHIP_SELECT },
+        memberMembership: { select: { id: true, status: true } },
+        firstSession: { select: PAYMENT_SESSION_SELECT },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.classPurchase.findMany({
+      select: {
+        id: true,
+        userId: true,
+        fullName: true,
+        email: true,
+        phone: true,
+        className: true,
+        amount: true,
+        currency: true,
+        paymentMethod: true,
+        paymentStatus: true,
+        paymentReference: true,
+        paidAt: true,
+        validUntil: true,
+        bookingFailureReason: true,
+        createdAt: true,
+        updatedAt: true,
+        membership: { select: PAYMENT_MEMBERSHIP_SELECT },
+        session: { select: PAYMENT_SESSION_SELECT },
+        booking: { select: { id: true, bookingStatus: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.booking.findMany({
+      where: {
+        // Not a membership-credit booking.
+        NOT: { memberMembershipId: { not: null }, amount: 0 },
+        // Not a booking paid by a class purchase (listed as the purchase).
+        classPurchase: { is: null },
+      },
+      select: {
+        id: true,
+        userId: true,
+        fullName: true,
+        email: true,
+        phone: true,
+        classId: true,
+        amount: true,
+        paymentMethod: true,
+        paymentStatus: true,
+        paymentReference: true,
+        bookingStatus: true,
+        createdAt: true,
+        updatedAt: true,
+        user: { select: SAFE_USER_SELECT },
+        membership: { select: PAYMENT_MEMBERSHIP_SELECT },
+        session: { select: PAYMENT_SESSION_SELECT },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+  ]);
+
+  const session = (row: PaymentSessionRow | null) =>
+    row
+      ? {
+          id: row.id,
+          sessionDate: row.sessionDate,
+          status: row.status,
+          className: row.schedule.className,
+          startTime: row.schedule.startTime,
+          endTime: row.schedule.endTime,
+          tutorName: row.schedule.tutorName,
+        }
+      : null;
+
+  const payments = [
+    ...purchases.map((purchase) => ({
+      id: purchase.id,
+      recordType: "MEMBERSHIP_PURCHASE" as const,
+      userId: purchase.userId,
+      fullName: purchase.fullName ?? purchase.user?.fullName ?? null,
+      email: purchase.email ?? purchase.user?.email ?? null,
+      phone: purchase.phone ?? purchase.user?.phone ?? null,
+      membership: purchase.membership,
+      purchaseType: purchase.type,
+      amount: purchase.amount,
+      paymentMethod: purchase.paymentMethod,
+      paymentStatus: purchase.paymentStatus,
+      paymentReference: purchase.paymentReference,
+      paymentRejectionReason: purchase.paymentRejectionReason,
+      memberMembership: purchase.memberMembership,
+      firstSession: session(purchase.firstSession),
+      firstClassId: purchase.firstClassId,
+      createdAt: purchase.createdAt,
+      updatedAt: purchase.updatedAt,
+    })),
+    ...classPurchases.map((purchase) => ({
+      id: purchase.id,
+      recordType: "CLASS_PURCHASE" as const,
+      userId: purchase.userId,
+      fullName: purchase.fullName,
+      email: purchase.email,
+      phone: purchase.phone,
+      className: purchase.className,
+      membership: purchase.membership,
+      session: session(purchase.session),
+      amount: purchase.amount,
+      currency: purchase.currency,
+      paymentMethod: purchase.paymentMethod,
+      paymentStatus: purchase.paymentStatus,
+      paymentReference: purchase.paymentReference,
+      paidAt: purchase.paidAt,
+      validUntil: purchase.validUntil,
+      booking: purchase.booking,
+      // Paid, but the class could not be booked: admin follow-up.
+      bookingFailureReason: purchase.bookingFailureReason,
+      createdAt: purchase.createdAt,
+      updatedAt: purchase.updatedAt,
+    })),
+    ...bookings.map((booking) => ({
+      id: booking.id,
+      recordType: "BOOKING_PAYMENT" as const,
+      userId: booking.userId,
+      fullName: booking.fullName ?? booking.user?.fullName ?? null,
+      email: booking.email ?? booking.user?.email ?? null,
+      phone: booking.phone ?? booking.user?.phone ?? null,
+      membership: booking.membership,
+      session: session(booking.session),
+      classId: booking.classId,
+      amount: booking.amount,
+      paymentMethod: booking.paymentMethod,
+      paymentStatus: booking.paymentStatus,
+      bookingStatus: booking.bookingStatus,
+      paymentReference: booking.paymentReference,
+      createdAt: booking.createdAt,
+      updatedAt: booking.updatedAt,
+    })),
+  ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+  const paid = payments.filter((item) => item.paymentStatus === PaymentStatus.PAID);
+
+  return {
+    payments,
+    summary: {
+      membershipPurchases: purchases.length,
+      classPurchases: classPurchases.length,
+      bookingPayments: bookings.length,
+      paidCount: paid.length,
+      // Revenue: PAID records only. Membership-credit bookings are not
+      // in this list, so they never add to it.
+      paidAmount: paid.reduce((total, item) => total + item.amount, 0),
+    },
+  };
 }
 async addMembershipToMember(data: {
   memberId: string;
