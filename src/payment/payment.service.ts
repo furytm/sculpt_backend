@@ -6,6 +6,7 @@ import membershipService, {
   PaidFailedPurchaseError,
 } from "../membership/membership.service.js";
 import bookingService from "../booking/booking.service.js";
+import classPurchaseService from "../class-purchase/class-purchase.service.js";
 import { isPaymentProviderFailure, toPaymentProviderError } from "./payment-provider.error.js";
 import { setCorrelationId } from "../observability/request-context.js";
 import { logger } from "../observability/logger.js";
@@ -353,6 +354,43 @@ async handleWebhook(
     throw new Error(
       "Paymish webhook payment reference is missing."
     );
+  }
+
+  // =====================================================
+  // STANDALONE CLASS PURCHASE (MAT PILATES)
+  // =====================================================
+
+  const classPurchase = await prisma.classPurchase.findUnique({
+    where: { paymentReference: reference },
+    select: { id: true },
+  });
+
+  if (classPurchase) {
+    // Idempotent: a repeated webhook (or the callback first) confirms
+    // nothing twice.
+    const outcome = await classPurchaseService.completeClassPurchase(reference);
+
+    activityLog.record({
+      action: "payment.webhook",
+      stage: outcome.status === "CONFIRMED" ? "SUCCEEDED" : "WARNING",
+      status: outcome.status === "CONFIRMED" ? "SUCCESS" : "WARNING",
+      actorType: "WEBHOOK",
+      paymentReference: reference,
+      description:
+        outcome.status === "CONFIRMED"
+          ? "Class payment webhook processed."
+          : "Class payment webhook processed; the class could not be booked.",
+      dedupeKey: `payment.webhook.processed:${reference}`,
+      metadata: { processed: true, purchaseType: "CLASS" },
+    });
+
+    return {
+      received: true,
+      processed: true,
+      type: "class",
+      reference,
+      classBooked: outcome.status === "CONFIRMED",
+    };
   }
 
   // =====================================================

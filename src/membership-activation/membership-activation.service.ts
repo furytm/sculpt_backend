@@ -9,6 +9,7 @@ import {
 import prisma from "../config/prisma.js";
 import { generateMembershipNumber } from "../utils/membership-number.js";
 import bookingService from "../booking/booking.service.js";
+import { assertMembershipPlan } from "../class-purchase/mat-pilates.js";
 
 import {
   generateAccessToken,
@@ -881,6 +882,8 @@ async createManualMembershipForRegisteredUser(data: {
   if (!membership.isActive) {
     throw new Error("This membership is not active.");
   }
+
+  assertMembershipPlan(membership);
 
   if (
     membership.type !== MembershipType.GROUP &&

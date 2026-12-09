@@ -10,6 +10,7 @@ import {
   MembershipPurchaseType,
   MembershipStatus,
   MembershipType,
+  PlanKind,
   Prisma,
 } from "@prisma/client";
 
@@ -23,6 +24,12 @@ import {
   HealthSafetyFormDto,
 } from "./booking.types.js";
 import { record, recordCreditChange, recordFailure } from "../activity-log/activity-events.js";
+import {
+  assertMembershipPlan,
+  assertNotMatPilatesSession,
+  assertRatePlanMatchesSession,
+} from "../class-purchase/mat-pilates.js";
+import { classSnapshot, withClassHistory } from "./booking-class-history.js";
 import { setCorrelationIdIfUnset } from "../observability/request-context.js";
 
 /**
@@ -87,7 +94,7 @@ class BookingService {
   // CONSTANTS
   // =========================================================
 
-  private readonly HEALTH_DECLARATION_VERSION = "1.0";
+  readonly HEALTH_DECLARATION_VERSION = "1.0";
 
   // How many days of future sessions the availability API
   // should expose.
@@ -285,7 +292,7 @@ class BookingService {
   }
 
   
-  private async assertSessionAvailable(
+  async assertSessionAvailable(
     tx: Prisma.TransactionClient,
     sessionId: string,
     requestedType: MembershipType
@@ -913,6 +920,8 @@ if (!this.isSessionAtLeastTwoHoursAhead(
       );
     }
 
+    assertMembershipPlan(membership);
+
     // -------------------------------------------------------
     // SESSION
     // -------------------------------------------------------
@@ -948,6 +957,9 @@ if (!this.isSessionAtLeastTwoHoursAhead(
           "Selected class session was not found."
         );
       }
+
+      // Mat Pilates is bought per class (class purchases), not here.
+      assertNotMatPilatesSession(classSession.schedule);
 
       if (!classSession.schedule.isActive) {
         throw new Error(
@@ -1605,7 +1617,9 @@ const result = await prisma.booking.updateMany({
   async getMyBookings(
     userId: string
   ) {
-    return await prisma.booking.findMany({
+    // Each booking also carries className / instructorName /
+    // classNameSource: the class as booked, never a renamed schedule's.
+    const bookings = await prisma.booking.findMany({
       where: {
         userId,
       },
@@ -1630,6 +1644,8 @@ const result = await prisma.booking.updateMany({
         createdAt: "desc",
       },
     });
+
+    return bookings.map(withClassHistory);
   }
 
   // =========================================================
@@ -2534,6 +2550,8 @@ return sessions
   bookingDate: session.sessionDate,
   preferredStartDate: session.sessionDate,
   memberMembershipId: memberMembership.id,
+  // The class and instructor as confirmed (booking history).
+  ...classSnapshot(session.schedule),
 },
               include: {
                 membership: true,
@@ -2793,6 +2811,8 @@ private async confirmPrivateBooking(
         bookingDate: membershipStart,
         preferredStartDate: membershipStart,
         memberMembershipId: memberMembership.id,
+        // The class and instructor as confirmed (booking history).
+        ...classSnapshot(booking.session?.schedule),
       },
       include: {
         membership: true,
@@ -3030,7 +3050,7 @@ async createMemberSessionBooking(params: {
   mode: "USE_CREDIT" | "PAID_OFFLINE";
   healthDeclaration?: { accepted: boolean; notes?: string };
   /** PAID_OFFLINE: the class type/rate plan and the amount paid. */
-  ratePlan?: { id: string; type: MembershipType };
+  ratePlan?: { id: string; type: MembershipType; kind?: PlanKind | null };
   amount?: number;
   /** "SL" for member bookings, "ADMIN" for admin-created ones. */
   referencePrefix: "SL" | "ADMIN";
@@ -3086,6 +3106,14 @@ async createMemberSessionBooking(params: {
           throw new Error(
             "Class session not found."
           );
+        }
+
+        // Mat Pilates is paid per class: never with a membership
+        // credit; recorded offline only at its own class rate.
+        if (mode === "USE_CREDIT") {
+          assertNotMatPilatesSession(session.schedule);
+        } else {
+          assertRatePlanMatchesSession(session.schedule, params.ratePlan);
         }
 
         // -----------------------------------------------------
@@ -3387,6 +3415,9 @@ async createMemberSessionBooking(params: {
               classId:
                 session.schedule
                   .className,
+
+              // The class and instructor as confirmed (booking history).
+              ...classSnapshot(session.schedule),
 
               sessionId:
                 session.id,
@@ -4500,9 +4531,14 @@ if (!memberMembership) {
       throw new Error("The selected membership is no longer available.");
     }
 
+    assertMembershipPlan(membership);
+
     if (!session) {
       throw new Error("The selected first class session was not found.");
     }
+
+    // A membership's first class can't be Mat Pilates (paid per class).
+    assertNotMatPilatesSession(session.schedule);
 
     if (
       session.status !== "OPEN" ||

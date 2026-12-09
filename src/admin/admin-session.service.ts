@@ -18,9 +18,12 @@ import {
   MembershipType,
   PaymentMethod,
   PaymentStatus,
+  PlanKind,
   UserRole,
 } from "@prisma/client";
 import bookingService from "../booking/booking.service.js";
+import { assertRatePlanMatchesSession } from "../class-purchase/mat-pilates.js";
+import { classSnapshot } from "../booking/booking-class-history.js";
 
 class AdminSessionService {
 
@@ -459,6 +462,13 @@ async addOfflineAttendee(
       );
     }
 
+    // Mat Pilates is recorded at its own class rate, never another's.
+    try {
+      assertRatePlanMatchesSession(session.schedule, membership);
+    } catch (error) {
+      throw new OfflineAttendeeError(400, "VALIDATION_ERROR", (error as Error).message);
+    }
+
     // Registered members are booked against their account instead.
     if (email) {
       const registered = await tx.user.findFirst({
@@ -561,6 +571,8 @@ async addOfflineAttendee(
         sessionId,
         scheduleId: session.scheduleId,
         classId: session.schedule.className,
+        // The class and instructor as booked (booking history).
+        ...classSnapshot(session.schedule),
         bookingDate: session.sessionDate,
         membershipId: membership.id,
         amount,
@@ -653,7 +665,7 @@ async addOfflineAttendee(
     }
 
     let bookingType = data.bookingType as MembershipType | undefined;
-    let ratePlan: { id: string; type: MembershipType } | undefined;
+    let ratePlan: { id: string; type: MembershipType; kind: PlanKind } | undefined;
     let amount: number | undefined;
 
     if (data.mode === "PAID_OFFLINE") {
@@ -674,7 +686,7 @@ async addOfflineAttendee(
       }
 
       bookingType = plan.type;
-      ratePlan = { id: plan.id, type: plan.type };
+      ratePlan = { id: plan.id, type: plan.type, kind: plan.kind };
       amount = data.amount ?? plan.price;
     }
 

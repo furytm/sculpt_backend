@@ -45,6 +45,10 @@ export type ActivityAction =
   | "admin.session.add_member"
   | "admin.membership.remove_credits"
   | "admin.membership.remove_pool_credits"
+  // Standalone paid classes (Mat Pilates).
+  | "class_purchase.initiate"
+  | "class_purchase.completion"
+  | "class_purchase.linked"
   // Health & Safety (never the notes).
   | "health_safety.update"
   // Errors no route handled.
@@ -72,7 +76,8 @@ export type EntityType =
   | "USER"
   | "CLASS_SESSION"
   | "HEALTH_SAFETY_FORM"
-  | "HEALTH_SAFETY_REVISION";
+  | "HEALTH_SAFETY_REVISION"
+  | "CLASS_PURCHASE";
 
 export const ENTITY_TYPES: readonly EntityType[] = [
   "MEMBERSHIP_PURCHASE",
@@ -82,6 +87,7 @@ export const ENTITY_TYPES: readonly EntityType[] = [
   "CLASS_SESSION",
   "HEALTH_SAFETY_FORM",
   "HEALTH_SAFETY_REVISION",
+  "CLASS_PURCHASE",
 ];
 
 export const ACTOR_TYPES: readonly ActorType[] = ["MEMBER", "GUEST", "ADMIN", "SYSTEM", "WEBHOOK"];

@@ -251,6 +251,16 @@ router.get(
  *       403:
  *         description: Admin access required
  */
+// Every payment transaction for the Payments page: all membership
+// purchases (any method, type or status) and bookings with their own
+// charge. Membership-credit bookings are not payments and are left out.
+router.get(
+  "/payments",
+  authenticate,
+  requireAdmin,
+  adminController.getAllPayments
+);
+
 router.get(
   "/payments/pending",
   authenticate,

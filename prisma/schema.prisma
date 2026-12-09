@@ -15,6 +15,11 @@ model Booking {
   phone    String?
 
   classId    String?
+  // The class and instructor as they were when the booking was confirmed.
+  // Booking history shows these, never the schedule's current values
+  // (a schedule can later be renamed or replaced).
+  classNameAtBooking      String?
+  instructorNameAtBooking String?
   scheduleId String?
   schedule   Schedule?     @relation(fields: [scheduleId], references: [id])
   sessionId  String?
@@ -48,6 +53,8 @@ model Booking {
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
   healthSafetyForm   HealthSafetyForm?
+  // Set when this booking was paid for by a standalone class purchase.
+  classPurchase      ClassPurchase?
 
   @@index([sessionId])
   @@index([memberMembershipId])
@@ -97,6 +104,9 @@ model MembershipPurchase {
   type                 MembershipPurchaseType
   paymentMethod PaymentMethod @default(PAYMISH)
 paymentRejectionReason String?
+  // Set once the customer's confirmation email has been claimed for
+  // sending: callbacks, webhooks and retries never send it twice.
+  customerEmailSentAt DateTime?
 membershipActivation MembershipActivation?
 
 previousMemberMembershipId String?
@@ -291,6 +301,7 @@ model ClassSession {
   capacity Int?
 
   membershipPurchases MembershipPurchase[] @relation("MembershipPurchaseFirstSession")
+  classPurchases      ClassPurchase[]
   status              SessionStatus        @default(OPEN)
 
   bookings Booking[]
@@ -384,6 +395,7 @@ model User {
   memberships         MemberMembership[]
   healthSafetyForms   HealthSafetyForm[]
   membershipPurchases MembershipPurchase[]
+  classPurchases      ClassPurchase[]
 
   // Set for TUTOR accounts: the tutor this account belongs to.
   tutor Tutor?
@@ -436,6 +448,15 @@ enum MembershipType {
   PRIVATE
 }
 
+/// MEMBERSHIP: an ordinary plan (credits pooled by type, bought,
+/// renewed, upgraded). CLASS_PASS: a standalone paid class (Mat
+/// Pilates), sold only through ClassPurchase and never usable as, or
+/// convertible into, a membership.
+enum PlanKind {
+  MEMBERSHIP
+  CLASS_PASS
+}
+
 model Membership {
   id          String  @id @default(cuid())
   name        String
@@ -443,6 +464,7 @@ model Membership {
   description String?
 
   type MembershipType
+  kind PlanKind       @default(MEMBERSHIP)
 
   price      Int
   period     String
@@ -461,9 +483,65 @@ model Membership {
   bookings            Booking[]
   memberMemberships   MemberMembership[]
   membershipPurchases MembershipPurchase[]
+  classPurchases      ClassPurchase[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+/// A standalone paid class (Mat Pilates): one purchase pays for exactly
+/// one selected session and confirms at most one booking. It never
+/// creates a MemberMembership, so it never enters credit pooling.
+model ClassPurchase {
+  id String @id @default(cuid())
+
+  // Customer: an account when signed in, otherwise a guest by email.
+  userId   String?
+  user     User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  fullName String
+  email    String
+  phone    String
+
+  // The CLASS_PASS plan (price source) and the class it is for.
+  membershipId String
+  membership   Membership @relation(fields: [membershipId], references: [id])
+  className    String
+
+  // The one selected session, and the one booking it confirms.
+  sessionId String
+  session   ClassSession @relation(fields: [sessionId], references: [id])
+  bookingId String?      @unique
+  booking   Booking?     @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+
+  amount           Int
+  currency         String        @default("NGN")
+  paymentMethod    PaymentMethod @default(PAYMISH)
+  paymentReference String        @unique
+  paymentStatus    PaymentStatus @default(PENDING)
+  paidAt           DateTime?
+
+  // One-month validity from the purchase date.
+  validFrom  DateTime
+  validUntil DateTime
+
+  healthDeclarationAccepted Boolean @default(false)
+  healthDeclarationNotes    String?
+
+  // Set when the payment was verified but the booking could not be made
+  // (session full, cancelled, started or already booked): admin follow-up.
+  bookingFailureReason String?
+
+  // Set once the customer's confirmation email has been claimed for
+  // sending: callbacks, webhooks and retries never send it twice.
+  customerEmailSentAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([email])
+  @@index([sessionId])
+  @@index([paymentStatus])
 }
 
 model MemberMembership {

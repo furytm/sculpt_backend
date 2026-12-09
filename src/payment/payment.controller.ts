@@ -9,6 +9,7 @@ import {
   sendAdminPaymentNotificationEmail,
 } from "../utils/mailer.js";
 import bookingService from "../booking/booking.service.js";
+import classPurchaseService from "../class-purchase/class-purchase.service.js";
 import { adminNotificationService } from "../admin/admin-notification.service.js";
 import { getRequestId, setCorrelationId } from "../observability/request-context.js";
 import { logger } from "../observability/logger.js";
@@ -206,6 +207,59 @@ async callback(req: Request, res: Response) {
       dedupeKey: `payment.callback.verified:${reference}`,
     });
 
+    // --------------------------------------------------
+    // STANDALONE CLASS PURCHASE (MAT PILATES)
+    // --------------------------------------------------
+    const classPurchase = await prisma.classPurchase.findUnique({
+      where: { paymentReference: reference },
+      select: { id: true, fullName: true, email: true, amount: true, className: true },
+    });
+
+    if (classPurchase) {
+      const outcome = await classPurchaseService.completeClassPurchase(reference);
+
+      // Notify once, when this request is the one that recorded the payment.
+      if (outcome.newlyPaid) {
+        const customerName = classPurchase.fullName || "Sculpt LAB customer";
+        try {
+          await adminNotificationService.createForAllAdmins({
+            eventKey: `paymish:${reference}`,
+            type: "PAYMENT",
+            title: outcome.status === "CONFIRMED" ? "Class payment received" : "Class payment needs attention",
+            message:
+              outcome.status === "CONFIRMED"
+                ? `${customerName} paid for a ${classPurchase.className} class.`
+                : `${customerName} paid for a ${classPurchase.className} class, but it could not be booked: ${outcome.reason}`,
+            data: {
+              reference,
+              paymentType: classPurchase.className,
+              amount: String(classPurchase.amount),
+            },
+          });
+        } catch (notificationError) {
+          recordNotificationFailure(reference, "admin_database", notificationError);
+        }
+
+        try {
+          await sendAdminPaymentNotificationEmail({
+            fullName: customerName,
+            email: classPurchase.email,
+            amount: classPurchase.amount,
+            paymentReference: reference,
+            paymentType: classPurchase.className,
+          });
+        } catch (error) {
+          recordNotificationFailure(reference, "admin_email", error);
+        }
+      }
+
+      return res.redirect(
+        outcome.status === "CONFIRMED"
+          ? `${frontendUrl}/confirmation?status=success&type=class&reference=${encodeURIComponent(reference)}`
+          : `${frontendUrl}/confirmation?payment=review&type=class&reference=${encodeURIComponent(reference)}`
+      );
+    }
+
     // Check whether this is a membership purchase.
     const membershipPurchase =
       await prisma.membershipPurchase.findUnique({
@@ -270,25 +324,10 @@ async callback(req: Request, res: Response) {
         recordNotificationFailure(reference, "admin_database", notificationError);
       }
 
-      // Preserve the existing customer email for new memberships.
-      if (
-        membershipPurchase.type === "NEW" &&
-        membershipPurchase.email
-      ) {
-        try {
-          await sendPaymentConfirmationEmail({
-            email: membershipPurchase.email,
-            fullName: customerName,
-            bookingReference: reference,
-            registrationUrl:
-              `${frontendUrl}/register?reference=${encodeURIComponent(reference)}`,
-            loginUrl:
-              `${frontendUrl}/login?reference=${encodeURIComponent(reference)}`,
-          });
-        } catch (error) {
-          recordNotificationFailure(reference, "customer_email", error);
-        }
-      }
+      // The customer's confirmation email (NEW, RENEWAL or UPGRADE) is
+      // sent once by completeMembershipPurchase, whichever of the callback
+      // or webhook completes the purchase first; see
+      // src/notifications/customer-confirmation.service.ts.
 
       // Preserve the existing admin payment email.
       try {

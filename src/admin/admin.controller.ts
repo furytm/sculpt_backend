@@ -2,6 +2,8 @@ import { Request, Response } from "express";
 import { UserRole } from "@prisma/client";
 import { adminService } from "./admin.service.js";
 import membershipService from "../membership/membership.service.js";
+import { logger } from "../observability/logger.js";
+import { describeError } from "../observability/errors.js";
 
 class AdminController {
   async getPendingOfflinePayments(
@@ -808,6 +810,36 @@ async rejectOfflineMembershipPurchase(
       message:
         error?.message ||
         "Failed to reject membership purchase.", 
+    });
+  }
+}
+
+/**
+ * GET /api/admin/payments: every payment transaction for the Payments
+ * page (all membership purchases, and bookings with their own charge).
+ */
+async getAllPayments(req: Request, res: Response) {
+  try {
+    const { payments, summary } = await adminService.getAllPayments();
+
+    return res.status(200).json({
+      success: true,
+      message: "Payments retrieved successfully.",
+      data: payments,
+      summary,
+    });
+  } catch (error) {
+    const description = describeError(error);
+    logger.error("admin.payments.list_failed", {
+      errorCode: description.code,
+      errorMessage: description.logMessage,
+      // Server logs only.
+      stack: description.logStack,
+    });
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve payments.",
     });
   }
 }

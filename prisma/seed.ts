@@ -2,9 +2,13 @@ import {
   PrismaClient,
   DayOfWeek,
   MembershipType,
+  PlanKind,
 } from "@prisma/client";
 
 const prisma = new PrismaClient();
+
+// Must match MAT_PILATES_CLASS_NAME in src/class-purchase/mat-pilates.ts.
+const MAT_PILATES = "Mat Pilates";
 
 const memberships = [
   {
@@ -76,7 +80,7 @@ const memberships = [
     slug: "monthly-5",
     name: "5 Classes/Month",
     description: "Perfect for casual practitioners",
-    price: 10,
+    price: 90000,
     period: "/month",
     classLimit: 5,
     duration: "Monthly",
@@ -98,7 +102,7 @@ const memberships = [
     slug: "monthly-10",
     name: "10 Classes/Month",
     description: "Best for regular practitioners",
-    price: 150000,
+    price: 177000,
     period: "/month",
     classLimit: 10,
     duration: "Monthly",
@@ -366,6 +370,31 @@ type: MembershipType.PRIVATE,
     "Flexible scheduling",
   ],
 },
+
+// Mat Pilates: a standalone paid class (CLASS_PASS), NOT a membership.
+// It is never listed with the plans or bought, renewed, upgraded or
+// assigned as one; it is bought per session via /api/class-purchases.
+// Its price is the trusted price for each Mat Pilates class.
+{
+  slug: "mat-pilates-class",
+  kind: PlanKind.CLASS_PASS,
+  type: MembershipType.GROUP,
+  name: "Mat Pilates Class",
+  description: "One Mat Pilates group class, paid per class.",
+  price: 15000,
+  period: "per class",
+  classLimit: 1,
+  duration: "Single",
+  autoRenew: false,
+  highlighted: false,
+  badge: null,
+  displayOrder: 100,
+  features: [
+    "1 Mat Pilates class",
+    "Group class",
+    "Valid for 1 month from purchase",
+  ],
+},
 ];
 
 
@@ -379,13 +408,14 @@ const schedules = [
     tutorName: "Betty",
     className: "Beginner",
   },
+  // Replaces MON-10-INTERMEDIATE (retired below).
   {
-    code: "MON-10-INTERMEDIATE",
+    code: "MON-10-MAT-PILATES",
     dayOfWeek: DayOfWeek.MONDAY,
     startTime: "10:00",
     endTime: "11:00",
     tutorName: "Betty",
-    className: "Intermediate",
+    className: MAT_PILATES,
   },
   {
     code: "MON-11-BEGINNER",
@@ -421,6 +451,15 @@ const schedules = [
     tutorName: "Betty",
     className: "Reformer Stretch",
   },
+  // New: Tuesday 10:00 had no class.
+  {
+    code: "TUE-10-MAT-PILATES",
+    dayOfWeek: DayOfWeek.TUESDAY,
+    startTime: "10:00",
+    endTime: "11:00",
+    tutorName: "Betty",
+    className: MAT_PILATES,
+  },
   {
     code: "TUE-11-INTERMEDIATE",
     dayOfWeek: DayOfWeek.TUESDAY,
@@ -455,13 +494,14 @@ const schedules = [
     tutorName: "Betty",
     className: "Intermediate",
   },
+  // Replaces WED-16-BEGINNER (retired below).
   {
-    code: "WED-16-BEGINNER",
+    code: "WED-16-MAT-PILATES",
     dayOfWeek: DayOfWeek.WEDNESDAY,
     startTime: "16:00",
     endTime: "17:00",
     tutorName: "Hope",
-    className: "Beginner",
+    className: MAT_PILATES,
   },
   {
     code: "WED-17-INTERMEDIATE",
@@ -505,13 +545,15 @@ const schedules = [
     tutorName: "Betty",
     className: "Beginner",
   },
+  // Same schedule (code kept: its sessions and bookings stay linked);
+  // only the class name changes, from Intermediate.
   {
     code: "THU-12-INTERMEDIATE",
     dayOfWeek: DayOfWeek.THURSDAY,
     startTime: "12:00",
     endTime: "13:00",
     tutorName: "Betty",
-    className: "Intermediate",
+    className: "Pilates + Strength",
   },
   {
     code: "THU-16-BEGINNER",
@@ -521,13 +563,14 @@ const schedules = [
     tutorName: "Hope",
     className: "Beginner",
   },
+  // Replaces THU-17-PILATES-STRENGTH (retired below).
   {
-    code: "THU-17-PILATES-STRENGTH",
+    code: "THU-17-MAT-PILATES",
     dayOfWeek: DayOfWeek.THURSDAY,
     startTime: "17:00",
     endTime: "18:00",
     tutorName: "Hope",
-    className: "Pilates + Strength",
+    className: MAT_PILATES,
   },
   {
     code: "THU-18-INTERMEDIATE",
@@ -547,13 +590,14 @@ const schedules = [
     tutorName: "Hope",
     className: "Intermediate",
   },
+  // Replaces FRI-12-PILATES-STRENGTH (retired below).
   {
-    code: "FRI-12-PILATES-STRENGTH",
+    code: "FRI-12-MAT-PILATES",
     dayOfWeek: DayOfWeek.FRIDAY,
     startTime: "12:00",
     endTime: "13:00",
     tutorName: "Hope",
-    className: "Pilates + Strength",
+    className: MAT_PILATES,
   },
   {
     code: "FRI-13-BEGINNER",
@@ -613,14 +657,29 @@ const schedules = [
     tutorName: "Betty",
     className: "Intermediate",
   },
+  // Replaces SAT-12-BEGINNER (retired below).
   {
-    code: "SAT-12-BEGINNER",
+    code: "SAT-12-MAT-PILATES",
     dayOfWeek: DayOfWeek.SATURDAY,
     startTime: "12:00",
     endTime: "13:00",
     tutorName: "Betty",
-    className: "Beginner",
+    className: MAT_PILATES,
   },
+];
+
+/**
+ * Classes replaced by Mat Pilates at the same time. They are deactivated,
+ * never deleted or renamed: their past and already-booked sessions keep
+ * their class name and bookings, and no new sessions are generated for
+ * them. Booking paths refuse an inactive schedule's sessions.
+ */
+const RETIRED_SCHEDULE_CODES = [
+  "MON-10-INTERMEDIATE",
+  "WED-16-BEGINNER",
+  "THU-17-PILATES-STRENGTH",
+  "FRI-12-PILATES-STRENGTH",
+  "SAT-12-BEGINNER",
 ];
 
 
@@ -642,6 +701,7 @@ async function main() {
         name: membership.name,
         description: membership.description,
         type: membership.type,
+        kind: "kind" in membership ? membership.kind : PlanKind.MEMBERSHIP,
         price: membership.price,
         period: membership.period,
         classLimit: membership.classLimit,
@@ -664,6 +724,15 @@ async function main() {
   // ==========================================
 
   for (const schedule of schedules) {
+    // A new schedule takes its instructor's existing tutor link (set by
+    // hand on their other schedules), so the tutor sees the class. Only
+    // on create: an existing schedule's tutor link is never changed.
+    const tutorLink = await prisma.schedule.findFirst({
+      where: { tutorName: schedule.tutorName, tutorId: { not: null } },
+      select: { tutorId: true },
+      orderBy: { createdAt: "asc" },
+    });
+
     await prisma.schedule.upsert({
       where: {
         code: schedule.code,
@@ -686,21 +755,60 @@ async function main() {
         startTime: schedule.startTime,
         endTime: schedule.endTime,
         isActive: true,
+        tutorId: tutorLink?.tutorId ?? null,
       },
     });
   }
 
+  // ==========================================
+  // RETIRE CLASSES REPLACED BY MAT PILATES
+  // ==========================================
+  //
+  // Deactivated only (never deleted or renamed), so their sessions and
+  // bookings are kept. Idempotent.
 
-  
+  const retired = await prisma.schedule.updateMany({
+    where: {
+      code: { in: RETIRED_SCHEDULE_CODES },
+      isActive: true,
+    },
+    data: {
+      isActive: false,
+    },
+  });
 
+  console.log(
+    `✅ Retired schedules (replaced by Mat Pilates): ${RETIRED_SCHEDULE_CODES.join(", ")} (${retired.count} deactivated now).`
+  );
 
   // ==========================================
   // DEACTIVATE OBSOLETE SCHEDULES
   // ==========================================
+  //
+  // Existing behaviour: any active schedule not in this file is
+  // deactivated. Listed first, so nothing is deactivated silently.
 
   const activeScheduleCodes = schedules.map(
     (schedule) => schedule.code
   );
+
+  const obsolete = await prisma.schedule.findMany({
+    where: {
+      isActive: true,
+      code: {
+        notIn: activeScheduleCodes,
+      },
+    },
+    select: { code: true, className: true, dayOfWeek: true, startTime: true },
+  });
+
+  if (obsolete.length > 0) {
+    console.log(
+      `⚠️ Deactivating ${obsolete.length} active schedule(s) not in the seed: ${obsolete
+        .map((item) => `${item.code} (${item.className}, ${item.dayOfWeek} ${item.startTime})`)
+        .join("; ")}`
+    );
+  }
 
   await prisma.schedule.updateMany({
     where: {
